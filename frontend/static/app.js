@@ -13,6 +13,7 @@ const stateEls = {
   playButton: document.getElementById('play-button'),
   playStatus: document.getElementById('play-status'),
   stackChart: document.getElementById('stack-chart'),
+  chipShareBar: document.getElementById('chip-share-bar'),
   notifications: document.getElementById('notifications'),
   actionDelaySlider: document.getElementById('action-delay-slider'),
   actionDelayValue: document.getElementById('action-delay-value'),
@@ -80,10 +81,11 @@ function card(cardValue) {
 // golden-angle hue steps keep later colors spread out.
 const PLAYER_PALETTE = ['#ff6b6b', '#4dabf7', '#ffd43b', '#69db7c', '#da77f2', '#ff922b', '#3bc9db', '#f783ac', '#a9e34b', '#9775fa'];
 const playerColors = new Map();
+let nextPlayerColor = 0;
 
 function playerColor(playerId) {
   if (!playerColors.has(playerId)) {
-    const index = playerColors.size;
+    const index = nextPlayerColor++;
     playerColors.set(playerId, index < PLAYER_PALETTE.length
       ? PLAYER_PALETTE[index]
       : `hsl(${Math.round((index * 137.508) % 360)}, 75%, 65%)`);
@@ -93,6 +95,18 @@ function playerColor(playerId) {
 
 function formatChips(amount) {
   return `$${amount.toLocaleString()}`;
+}
+
+function renderChipShares(players, snapshot) {
+  // Bets move to the pot during a hand; use the last settled bankroll so
+  // the fixed-width bar changes on payout, not on each betting action.
+  const shares = players.map(p => ({ ...p, chips: Math.max(0, (snapshot.starting_stack || 1000) + (p.profit_loss || 0)) }));
+  const maximum = Math.max(0, ...shares.map(p => p.chips));
+  stateEls.chipShareBar.innerHTML = shares.map(p => {
+    const percent = maximum ? p.chips / maximum * 100 : 0;
+    const label = `${p.name}: ${formatChips(p.chips)}`;
+    return `<div class="chip-share-row" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><span class="chip-share-name">${escapeHtml(p.name)}</span><div class="chip-share-track"><div class="chip-share-segment" style="width:${percent}%;background:${playerColor(p.id)}"></div></div><span class="chip-share-amount">${formatChips(p.chips)}</span></div>`;
+  }).join('');
 }
 
 // Tracks each player's most recent decision so it can render above their
@@ -222,6 +236,9 @@ function renderState(snapshot) {
   const placeholders = Array.from({ length: Math.max(0, 5 - board.length) }, () => '<div class="card hidden" aria-label="face-down card"></div>').join('');
   stateEls.community.innerHTML = community + placeholders;
   const players = snapshot.players || [];
+  const activeIds = new Set(players.map(p => p.id));
+  for (const id of playerColors.keys()) if (!activeIds.has(id)) playerColors.delete(id);
+  for (const id of Object.keys(lastActionByPlayer)) if (!activeIds.has(id)) delete lastActionByPlayer[id];
   stateEls.players.innerHTML = players.map((player) => {
     const turn = snapshot.current_turn === player.id;
     const state = playerStatus(player, snapshot);
@@ -236,12 +253,15 @@ function renderState(snapshot) {
     </div>`;
   }).join('');
   renderStackChart(players);
+  renderChipShares(players, snapshot);
   const action = snapshot.last_action;
   if (complete) {
-    const eligible = players.filter(p => p.hands_played > 0);
+    const eligible = players;
     const best = Math.max(...eligible.map(p => p.stack));
     const leaders = eligible.filter(p => p.stack === best).map(p => p.name);
-    stateEls.status.textContent = `Match complete. ${leaders.length > 1 ? 'Joint winners' : 'Winner'}: ${leaders.join(', ')} (${formatChips(best)}). Press Restart match to reset chips and play again with the same bots.`;
+    stateEls.status.textContent = leaders.length
+      ? `Match complete. ${leaders.length > 1 ? 'Joint winners' : 'Winner'}: ${leaders.join(', ')} (${formatChips(best)}). Press Restart match to reset chips.`
+      : 'Match complete. No players remain. Press Restart match to reopen the lobby.';
   } else if (gamePaused) {
     stateEls.status.textContent = 'Game paused. Press Continue to resume play.';
   } else if (snapshot.phase === 'SHOWDOWN') {
@@ -253,7 +273,7 @@ function renderState(snapshot) {
   } else if (!started) {
     stateEls.status.textContent = canStart ? 'Bots are seated. Press Start to begin the match.' : 'Waiting for at least two connected bots with chips.';
   } else if (snapshot.phase === 'WAITING' && !canStart) {
-    stateEls.status.textContent = 'Fewer than two connected bots have chips. Waiting for eligible bots to join or reconnect.';
+    stateEls.status.textContent = snapshot.hand_number > 0 ? 'Joining is closed for this match.' : 'Waiting for at least two bots with chips.';
   } else {
     stateEls.status.textContent = 'Dealing the next hand…';
   }

@@ -276,6 +276,14 @@ button:disabled {
   min-height: 520px;
 }
 
+.chip-share-chart { width: 100%; max-width: 960px; margin: 0 auto 20px; }
+.chip-share-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.8fr) max-content; gap: 8px 10px; width: 100%; }
+.chip-share-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: 0.78rem; }
+.chip-share-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-share-track { height: 20px; overflow: hidden; border-radius: 5px; background: rgba(255,255,255,0.08); }
+.chip-share-segment { height: 100%; border-radius: inherit; }
+.chip-share-amount { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+
 .table-surface {
   position: relative;
   min-height: 880px;

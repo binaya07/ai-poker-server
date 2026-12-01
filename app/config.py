@@ -15,6 +15,7 @@ class Settings:
     small_blind: int
     big_blind: int
     max_hands: int
+    max_players: int = 6
 
 
 def load_config(path: Path | None = None) -> Settings:
@@ -25,7 +26,7 @@ def load_config(path: Path | None = None) -> Settings:
     except (OSError, ValueError) as error:
         raise ValueError(f"Cannot load configuration {path}: {error}") from error
 
-    expected = {"turn_timeout_seconds", "starting_stack", "small_blind", "big_blind", "max_hands"}
+    expected = {"turn_timeout_seconds", "starting_stack", "small_blind", "big_blind", "max_hands", "max_players"}
     if values.keys() != expected:
         raise ValueError(f"Configuration {path} must contain exactly: {', '.join(sorted(expected))}")
     timeout = values["turn_timeout_seconds"]
@@ -37,5 +38,7 @@ def load_config(path: Path | None = None) -> Settings:
             raise ValueError(f"{name} must be a positive integer")
     if values["small_blind"] > values["big_blind"]:
         raise ValueError("small_blind must be less than or equal to big_blind")
+    if type(values["max_players"]) is not int or not 2 <= values["max_players"] <= 20:
+        raise ValueError("max_players must be an integer between 2 and 20")
     return Settings(turn_timeout_seconds=float(timeout), starting_stack=stack,
-                    small_blind=values["small_blind"], big_blind=values["big_blind"], max_hands=values["max_hands"])
+                    small_blind=values["small_blind"], big_blind=values["big_blind"], max_hands=values["max_hands"], max_players=values["max_players"])

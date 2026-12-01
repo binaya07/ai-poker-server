@@ -19,11 +19,14 @@ def test_observer_restarts_match_without_reconnecting_bots():
             reset = observer.receive_json()["payload"]
             assert "match_number" not in reset
             assert reset["hand_number"] == reset["hands_completed"] == 0
-            assert reset["running"] and not reset["paused"] and not reset["match_complete"]
+            assert not reset["running"] and not reset["paused"] and not reset["match_complete"]
+            assert not server.engine.match_started
             assert reset["community_cards"] == [] and reset["last_action"] is None
             assert reset["dealer"] is reset["small_blind_player"] is reset["big_blind_player"] is None
             assert all(p["stack"] == 1000 and p["profit_loss"] == 0 and p["hands_played"] == 0 for p in reset["players"])
             assert all(p["connected"] and not p["hole_cards"] for p in reset["players"])
+            observer.send_json({"type": "resume"})
+            observer.receive_json()  # Running, before the first deal.
             state = observer.receive_json()["payload"]
             assert state["phase"] == "PREFLOP" and state["hand_number"] == 1
             assert "match_number" not in state and state["community_cards"] == []
@@ -72,7 +75,7 @@ def test_restart_cancels_old_tasks_and_ignores_old_paced_action():
         assert all(task.cancelled() for task in timers)
         assert server._pending_action_broadcasts == 0
         assert server.engine is not old
-        assert server.engine.players["b"].connected is False
+        assert "b" not in server.engine.players
         assert server.engine.match_number == 2 and server.engine.hand_number == 0
         assert server.engine.max_hands == 1
         assert server.ACTION_DELAY_SECONDS == 0.03

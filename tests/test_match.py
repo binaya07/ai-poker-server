@@ -15,7 +15,6 @@ def test_configured_bankroll_is_granted_once_and_conserved_across_hands():
         assert all(p.stack + p.bet == previous[pid] for pid, p in game.players.items())
         game.place_action(game.current_turn, "fold")
         assert sum(p.stack for p in game.players.values()) == 500
-    game.remove_player("a")
     previous = game.players["a"].stack
     game.add_player("a", "Reconnected")
     assert game.players["a"].stack == previous
@@ -35,16 +34,17 @@ def test_busted_player_is_skipped_while_two_bankrolls_can_continue():
     assert sum(p.stack for p in game.players.values()) == 3000
 
 
-def test_disconnected_bankroll_does_not_end_match_and_reconnect_resumes():
+def test_disconnect_removes_bankroll_and_ends_heads_up_match():
     game = game_with_players()
     game.start_hand()
     game.remove_player("p1")
     assert game.phase == "WAITING"
-    assert not game.match_complete
+    assert game.match_complete
     assert not game.can_start_hand()
-    game.add_player("p1", "Back")
-    assert game.players["p1"].stack == 990
-    assert game.can_start_hand()
+    assert "p1" not in game.players
+    assert game.players["p2"].stack == 1010
+    with pytest.raises(ValueError, match="already started"):
+        game.add_player("p1", "Back")
 
 
 def test_each_hand_carries_winnings_and_losses_without_new_funding():
@@ -86,30 +86,27 @@ def test_all_in_loss_ends_match_after_payout_when_only_one_bankroll_remains():
     assert not game.can_start_hand()
     with pytest.raises(ValueError, match="Match complete"):
         game.start_hand()
-    game.add_player("late", "Late")
+    with pytest.raises(ValueError, match="already started"):
+        game.add_player("late", "Late")
     assert game.match_complete  # A new join cannot undo a completed match.
     assert game.players["p2"].stack == 0
 
 
-def test_disconnect_and_late_join_do_not_erase_or_invent_results():
+def test_disconnect_keeps_committed_chips_but_removes_player():
     game = game_with_players(3)
     game.start_hand()
     game.place_action("p1", "call")
-    game.remove_player("p2")  # Loses the posted small blind.
-    game.add_player("late", "Late arrival")
+    game.remove_player("p2")
+    with pytest.raises(ValueError, match="already started"):
+        game.add_player("late", "Late arrival")
     game.place_action("p3", "fold")
     assert game.phase == "WAITING"
-    assert game.players["p2"].profit_loss == -10
-    assert game.players["p2"].hands_played == 1
-    assert game.players["late"].hands_played == 0
-    assert game.players["late"].profit_loss == 0
-    assert sum(p.profit_loss for p in game.players.values()) == 0
-    game.add_player("p2", "Back again")
-    assert game.players["p2"].profit_loss == -10
-    assert game.players["p2"].stack == 990
+    assert "p2" not in game.players
+    assert "p2" not in game.player_order
+    assert game.players["p1"].stack == 1030
+    assert game._dead_bets == []
     game.start_hand()
-    assert game.players["p2"].stack + game.players["p2"].bet == 990
-    assert game.players["p2"].profit_loss == -10
+    assert len(game.players) == 2
 
 
 def test_offline_players_do_not_get_charged_for_skipped_hands():
@@ -117,8 +114,8 @@ def test_offline_players_do_not_get_charged_for_skipped_hands():
     game.remove_player("p3")
     game.start_hand()
     game.place_action(game.current_turn, "fold")
-    assert game.players["p3"].profit_loss == game.players["p3"].hands_played == 0
-    assert not game.players["p3"].hole_cards
+    assert "p3" not in game.players
+    assert len(game.snapshot()["players"]) == 2
 
 
 def test_hand_limit_stops_only_after_final_payout_and_cannot_be_bypassed():
@@ -138,7 +135,8 @@ def test_hand_limit_stops_only_after_final_payout_and_cannot_be_bypassed():
     assert state["match_complete"]
     assert state["hands_completed"] == state["max_hands"] == 2
     assert not game.can_start_hand()
-    game.add_player("late", "Late arrival")
+    with pytest.raises(ValueError, match="already started"):
+        game.add_player("late", "Late arrival")
     with pytest.raises(ValueError, match="Hand limit"):
         game.start_hand()
     assert sum(p.profit_loss for p in game.players.values()) == 0

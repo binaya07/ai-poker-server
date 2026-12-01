@@ -28,17 +28,21 @@ starting_stack = 1000
 small_blind = 10
 big_blind = 20
 max_hands = 100
+max_players = 6
 ```
 
 Each player receives **`starting_stack` chips once per match** ($1000 by default).
-Winnings and losses carry between hands. The UI displays available chips. The match 
-ends after `max_hands` or when only one
-player has chips left; highest chip total wins. **Restart match** resets all stacks.
+Winnings and losses carry between hands. Players with zero chips sit out.
+The match ends after `max_hands` or when fewer than two players have chips left;
+highest chip total wins. **Restart match** resets connected players' stacks and
+reopens the lobby; press **Start** when ready. `max_players` accepts 2–20 (default 6).
 
-## Connect and join locally
+## Connect and join
 
-Connect to `ws://localhost:8000/ws`; If using Docker Compose, use
-`ws://poker-server:8000/ws`. Send JSON text messages:
+Connect to `ws://localhost:8000/ws` locally, or `ws://SERVER_HOST:8000/ws` from
+another computer (use `wss://HOST/ws` when HTTPS is configured).
+Only bots inside the same Docker Compose network use `ws://poker-server:8000/ws`.
+Send JSON text messages:
 
 ```json
 {"type":"join","player_id":"group-1","name":"Group 1 Bot"}
@@ -46,10 +50,6 @@ Connect to `ws://localhost:8000/ws`; If using Docker Compose, use
 
 Use a unique, non-empty ID and name (names are truncated to 24 characters).
 One socket controls one player. A successful join returns `state`.
-Joining mid-hand waits until the next deal.
-
-Rejoining with the same ID keeps the seat/stack and closes the old socket with
-code `4001`; Disconnecting folds a live non-all-in hand.
 
 ## Game state
 
@@ -60,17 +60,18 @@ The payload contains:
 |---|---|
 | `phase` | `WAITING`, `PREFLOP`, `FLOP`, `TURN`, `RIVER`, `SHOWDOWN` |
 | `starting_stack` | Initial chips per player per match, before blinds |
+| `hand_number` | Hand counter; resets to 0 on Restart match—clear bot match memory then |
 | `max_hands`, `hands_completed` | Configured hand limit and number of settled hands |
-| `match_complete` | `true` after payout when the hand limit is reached or only one bankroll remains; no further hands until restart |
+| `match_complete` | `true` when the hand limit is reached or fewer than two bankrolls remain, after any active hand settles; no further hands until restart |
 | `current_turn` | Player ID to act, or `null`; **only act when this is your ID** |
 | `pot` | Committed chips, including this street's bets |
 | `current_bet` | Total street bet to match; use this, not the largest player bet |
 | `minimum_raise` | Minimum full **increase**, not the total raise target |
 | `small_blind`, `big_blind` | Configured blind amounts |
 | `dealer` | Dealer/button player ID, initially `null` |
-| `small_blind_player`, `big_blind_player` | Blind-player IDs, initially `null`; persist until the next deal, including after folds/payout; UI shows SB/BB |
+| `small_blind_player`, `big_blind_player` | Blind-player IDs, initially `null`; persist until the next deal unless that player disconnects; UI shows SB/BB |
 | `community_cards` | Board cards: 0 preflop, then 3/4/5 |
-| `players` | Player objects below, in join order |
+| `players` | Currently seated players, in join order; disconnected players disappear |
 | `last_action` | Latest event or `null`; not a complete history |
 | `can_start` | Table idle, match unfinished, with at least two connected players with chips; also check `paused` before requesting a deal |
 | `running`, `paused` | Continuous-play and instructor-pause flags |
@@ -135,6 +136,10 @@ Malformed messages or join/start failures return:
 ```json
 {"type":"error","message":"Join the table first"}
 ```
+
+Join failures include `Table is full; max players is 6` (configured limit) and
+`Match already started; new players cannot join until the next lobby`.
+Wait for a free lobby seat or the next lobby before retrying.
 
 Rejection changes no chips or turns and keeps the connection open. Correct your
 action if it is still your turn; do not repeatedly retry the same invalid move.

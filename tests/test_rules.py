@@ -172,18 +172,18 @@ def test_heads_up_short_blind_automatically_runs_out_when_nothing_to_call(short_
     assert game.pot == short_stack * 2
 
 
-def test_disconnect_preserves_all_in_hand_and_decided_showdown():
+def test_disconnect_forfeits_all_in_hand_and_decided_showdown():
     game = game_with_players(3, stack=100)
     game.start_hand()
     act(game, "raise", 100)
     game.remove_player("p1")
-    assert not game.players["p1"].folded
+    assert "p1" not in game.players
     act(game)
     act(game)
-    payout = game.pending_payout.copy()
+    assert game.phase == "SHOWDOWN"
     game.remove_player("p2")
-    assert not game.players["p2"].folded
-    assert game.pending_payout == payout
+    assert "p2" not in game.players
+    assert game.phase == "WAITING"
     game.finalize_showdown()
     assert sum(p.stack for p in game.players.values()) == 300
 
