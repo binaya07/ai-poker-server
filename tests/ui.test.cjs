@@ -10,6 +10,7 @@ function ui(withLeaderboard = false) {
   const element = () => ({ textContent: '', innerHTML: '', handlers: {}, children: [], parts: {},
     style: { setProperty() {} },
     appendChild(child) { this.children.push(child); },
+    remove() { this.removed = true; },
     querySelector(selector) {
       if (selector === '.empty-chart') return null;
       return this.parts[selector] ||= element();
@@ -50,6 +51,61 @@ test('leaderboard displays and ranks available chips instead of profit', () => {
   assert.equal(rows[0].parts['.stack-value'].textContent, '$1,600');
   assert.equal(rows[1].parts['.stack-value'].textContent, '$400');
   assert.equal(rows[0].parts['.stack-value'].className, 'stack-value');
+});
+
+test('individual bars scale to the largest settled stack and update only on settlement', () => {
+  const view = ui();
+  const snapshot = state({ starting_stack: 250 });
+  view.render(snapshot);
+  const bar = view.elements.get('chip-share-bar');
+  assert.equal((bar.innerHTML.match(/width:100%/g) || []).length, 2);
+  assert.equal((bar.innerHTML.match(/class="chip-share-row"/g) || []).length, 2);
+  assert.match(bar.innerHTML, /\$250/);
+  const before = bar.innerHTML;
+  snapshot.players[0].stack = 0;
+  snapshot.players[0].all_in = true;
+  view.render(snapshot);
+  assert.equal(bar.innerHTML, before);
+  snapshot.players[0].profit_loss = 125;
+  snapshot.players[1].profit_loss = -125;
+  view.render(snapshot);
+  assert.match(bar.innerHTML, /width:100%/);
+  assert.match(bar.innerHTML, /width:33\.333/);
+  assert.match(bar.innerHTML, /\$375/);
+});
+
+test('six players have separate equal bars with distinct colors and visible amounts', () => {
+  const view = ui();
+  const snapshot = state();
+  snapshot.players = Array.from({ length: 6 }, (_, i) => ({ ...snapshot.players[0], id: `p${i}`, name: `Player ${i + 1}` }));
+  view.render(snapshot);
+  const markup = view.elements.get('chip-share-bar').innerHTML;
+  assert.equal((markup.match(/class="chip-share-row"/g) || []).length, 6);
+  assert.equal((markup.match(/width:100%/g) || []).length, 6);
+  const colors = [...markup.matchAll(/background:([^";]+)/g)].map(match => match[1]);
+  assert.equal(new Set(colors).size, 6);
+  assert.equal((markup.match(/class="chip-share-amount">\$1,000/g) || []).length, 6);
+  snapshot.players.forEach(p => p.profit_loss = -1000);
+  view.render(snapshot);
+  assert.equal((view.elements.get('chip-share-bar').innerHTML.match(/width:0%/g) || []).length, 6);
+});
+
+test('disconnect removes player cards, leaderboard row and bar segment', () => {
+  const view = ui(true);
+  const snapshot = state();
+  snapshot.players[1].name = 'Departing player';
+  view.render(snapshot);
+  const oldRow = view.elements.get('stack-chart').children[1];
+  snapshot.players.pop();
+  view.render(snapshot);
+  assert.equal(oldRow.removed, true);
+  for (const id of ['players', 'chip-share-bar']) {
+    assert.doesNotMatch(view.elements.get(id).innerHTML, /Departing player/);
+  }
+  assert.match(view.elements.get('chip-share-bar').innerHTML, /width:100%/);
+  view.render(state({ players: [], match_complete: true, current_turn: null }));
+  assert.equal(view.elements.get('chip-share-bar').innerHTML, '');
+  assert.doesNotMatch(view.elements.get('status-message').textContent, /Infinity|undefined|NaN/);
 });
 
 test('busted players sit out but live all-in players remain in the hand', () => {

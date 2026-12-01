@@ -129,13 +129,15 @@ def test_join_requires_stable_bot_identity():
             assert websocket.receive_json()["type"] == "error"
 
 
-def test_showdown_reveals_hole_cards_then_pays_out_after_delay():
+@pytest.mark.parametrize("reveal_seconds", [0.0, 0.01])
+def test_showdown_reveals_hole_cards_then_pays_out_after_delay(reveal_seconds):
     """Drives a full heads-up hand to a contested showdown and checks both
     halves of the reveal: the broadcast the instant the pot is decided
     (cards visible, stacks untouched, table still closed to new hands),
     and the follow-up broadcast once the reveal delay elapses (cards
     hidden again, stacks paid out, table reopened).
     """
+    server.SHOWDOWN_REVEAL_SECONDS = reveal_seconds
     with TestClient(server.app) as client:
         with client.websocket_connect("/ws") as instructor, client.websocket_connect("/ws") as bot_one, client.websocket_connect("/ws") as bot_two:
             instructor.send_json({"type": "observe"})
@@ -169,7 +171,7 @@ def test_showdown_reveals_hole_cards_then_pays_out_after_delay():
             assert state["last_action"]["type"] == "payout"
             assert len(state["community_cards"]) == 5
             assert state["current_turn"] is None
-            assert not server.engine.can_start_hand()
+            assert not state["can_start"]
             for player in state["players"]:
                 assert all(card["label"] != "??" for card in player["hole_cards"])
 
@@ -227,10 +229,10 @@ def test_action_delay_holds_the_next_broadcast():
 
             server.ACTION_DELAY_SECONDS = 0.2
             actor = {"bot-1": bot_one, "bot-2": bot_two}[state["current_turn"]]
-            started = time.monotonic()
+            started = time.perf_counter()
             actor.send_json({"type": "action", "action": "call"})
             instructor.receive_json()
-            assert time.monotonic() - started >= 0.2
+            assert time.perf_counter() - started >= 0.2
 
 
 def _seat_two_bots_and_deal(instructor, bot_one, bot_two):
@@ -275,7 +277,7 @@ def test_pause_holds_the_next_turn_until_resume():
             next_turn = server.engine.current_turn
             assert next_turn != actor
 
-            started = time.monotonic()
+            started = time.perf_counter()
             time.sleep(0.2)
             instructor.send_json({"type": "resume"})
             while True:
@@ -283,7 +285,7 @@ def test_pause_holds_the_next_turn_until_resume():
                 if payload["current_turn"] == next_turn:
                     break
             assert payload["paused"] is False
-            assert time.monotonic() - started >= 0.2
+            assert time.perf_counter() - started >= 0.2
 
 
 def test_hands_cannot_start_while_paused():

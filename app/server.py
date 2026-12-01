@@ -28,12 +28,12 @@ async def lifespan(app):
 app = FastAPI(title="Poker AI Final Showdown", lifespan=lifespan)
 engine = PokerEngine(starting_stack=settings.starting_stack,
                      small_blind=settings.small_blind, big_blind=settings.big_blind,
-                     max_hands=settings.max_hands)
+                     max_hands=settings.max_hands, max_players=settings.max_players)
 connections: Dict[str, WebSocket] = {}
 spectators: set[WebSocket] = set()
 # How long a contested showdown holds with hole cards revealed before the
-# pot pays out and the table reopens. Tests shrink this to stay fast.
-SHOWDOWN_REVEAL_SECONDS = 3.0
+# pot pays out and the table reopens. Default to the slider minimum.
+SHOWDOWN_REVEAL_SECONDS = 0.0
 _showdown_reveal_task: Optional[asyncio.Task] = None
 # Pause after each accepted action before the new state goes out, so the
 # instructor can pace any bots (not just the demo ones) from the browser.
@@ -127,12 +127,12 @@ async def _publish_accepted_action(websocket=None, result=None):
 
 
 async def _restart_match() -> None:
-    """Keep seats/sockets and pacing, but reset all match results and timers."""
+    """Keep connected seats and pacing; reopen the lobby with fresh stacks."""
     global engine, running, paused, _showdown_reveal_task, _next_hand_task, _pending_action_broadcasts
     previous = engine
     replacement = PokerEngine(starting_stack=previous.starting_stack,
                               small_blind=previous.small_blind, big_blind=previous.big_blind,
-                              max_hands=previous.max_hands)
+                              max_hands=previous.max_hands, max_players=previous.max_players)
     replacement.match_number = previous.match_number + 1
     for pid, player in previous.players.items():
         replacement.add_player(pid, player.name)
@@ -145,7 +145,7 @@ async def _restart_match() -> None:
             task.cancel()
     _showdown_reveal_task = _next_hand_task = None
     _pending_action_broadcasts = 0
-    running, paused = True, False
+    running, paused = False, False
     await asyncio.gather(*(task for task in tasks if task is not None), return_exceptions=True)
     await broadcast_state()
 
@@ -229,15 +229,22 @@ async def _finalize_showdown_after_delay() -> None:
 async def broadcast_state() -> None:
     """Send every bot its own private cards and observers only the public table."""
     global running
-    if engine.match_complete:
-        running = False
-    controls = _table_controls()
-    for pid, websocket in list(connections.items()):
-        payload = engine.snapshot(pid)
-        payload.update(controls)
-        if not await _send(websocket, payload):
-            connections.pop(pid, None)
-            engine.remove_player(pid)
+    while True:
+        if engine.match_complete:
+            running = False
+        controls = _table_controls()
+        removed = False
+        for pid, websocket in list(connections.items()):
+            if connections.get(pid) is not websocket:
+                continue
+            payload = engine.snapshot(pid)
+            payload.update(controls)
+            if not await _send(websocket, payload) and connections.get(pid) is websocket:
+                connections.pop(pid, None)
+                engine.remove_player(pid)
+                removed = True
+        if not removed:
+            break
     await broadcast_to_spectators(controls)
     _schedule_showdown_reveal()
     _schedule_next_hand()
@@ -369,6 +376,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 paused = msg_type == "pause"
                 if not paused:
                     running = True
+                    if engine.can_start_hand():
+                        engine.match_started = True
                 await broadcast_to_spectators()
                 _schedule_next_hand()
                 continue

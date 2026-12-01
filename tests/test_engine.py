@@ -4,7 +4,7 @@ from app.engine import Card, PokerEngine, Suit
 
 
 def game_with_players(count=2, stack=1_000):
-    game = PokerEngine(starting_stack=stack, small_blind=10, big_blind=20)
+    game = PokerEngine(starting_stack=stack, small_blind=10, big_blind=20, max_players=max(6, count))
     for index in range(count):
         game.add_player(f"p{index + 1}", f"Player {index + 1}")
     return game

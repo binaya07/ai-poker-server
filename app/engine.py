@@ -51,14 +51,21 @@ class Player:
 class PokerEngine:
     """Rules engine for one no-limit Texas Hold'em table.
 
-    ``pot`` is never client supplied: it is the sum of every player's
-    ``hand_contribution``. ``amount`` for a raise is the desired total bet
+    ``pot`` is never client supplied: it includes players' contributions
+    and anonymous forfeited wagers. ``amount`` for a raise is the desired total bet
     for the current betting round, not an additional amount.
     """
 
     MAX_PLAYERS = 20
 
-    def __init__(self, starting_stack: int = 1000, small_blind: int = 10, big_blind: int = 20, max_hands: int = 100):
+    def __init__(self, starting_stack: int = 1000, small_blind: int = 10, big_blind: int = 20, max_hands: int = 100, max_players: int = 6):
+        if type(max_players) is not int or not 2 <= max_players <= self.MAX_PLAYERS:
+            raise ValueError("max_players must be an integer between 2 and 20")
+        self.max_players = max_players
+        self.match_started = False
+        # Anonymous [street bet, hand contribution] for forfeited seats.
+        # No disconnected player objects, identities, or cards are retained.
+        self._dead_bets: list[list[int]] = []
         if any(type(value) is not int for value in (starting_stack, small_blind, big_blind)):
             raise ValueError("Stacks and blinds must be integer chip amounts")
         if min(starting_stack, small_blind, big_blind) <= 0 or small_blind > big_blind:
@@ -104,8 +111,10 @@ class PokerEngine:
             if player_id not in self.player_order:
                 self.player_order.append(player_id)
             return False
-        if len(self.players) >= self.MAX_PLAYERS:
-            raise ValueError(f"Table is full; max players is {self.MAX_PLAYERS}")
+        if self.match_started:
+            raise ValueError("Match already started; new players cannot join until the next lobby")
+        if len(self.players) >= self.max_players:
+            raise ValueError(f"Table is full; max players is {self.max_players}")
         self.players[player_id] = Player(player_id, name, self.starting_stack)
         self.player_order.append(player_id)
         return True
@@ -114,16 +123,30 @@ class PokerEngine:
         player = self.players.get(player_id)
         if player is None:
             return
-        player.connected = False
-        if self.phase not in ("WAITING", "SHOWDOWN") and not player.folded and not player.all_in:
-            player.folded = True
-            self.round_acted.add(player_id)
+        seat = self.player_order.index(player_id)
+        if self.phase != "WAITING" and player.hand_contribution:
+            self._dead_bets.append([player.bet, player.hand_contribution])
+        del self.players[player_id]
+        self.player_order.remove(player_id)
+        if seat <= self.dealer_index:
+            self.dealer_index -= 1
+        self.round_acted.discard(player_id)
+        self.acted_at.pop(player_id, None)
+        for field_name in ("small_blind_player", "big_blind_player", "last_big_blind"):
+            if getattr(self, field_name) == player_id:
+                setattr(self, field_name, None)
+        self.last_action = None
+        if self.current_turn == player_id:
+            self.current_turn = self._next_actor(seat - 1)
+        if self.phase == "SHOWDOWN":
+            # A disconnect forfeits even an all-in or revealed hand.
+            self.pending_payout = None
+            self._return_uncalled_bet()
+            self._resolve_showdown()
+        elif self.phase != "WAITING":
             self._finish_if_ready()
-            # A disconnect is a fold. If it was that bot's turn and play is
-            # still live, advance immediately so the hand cannot deadlock.
-            if self.phase != "WAITING" and self.current_turn == player_id:
-                self.current_turn = self._next_actor(self.player_order.index(player_id))
-                self._finish_if_ready()
+        if self.phase == "WAITING" and self.match_started:
+            self._bankroll_finished = sum(p.stack > 0 for p in self.players.values()) < 2
 
     def _build_deck(self) -> list[Card]:
         deck = [Card(rank, suit) for suit in Suit for rank in range(2, 15)]
@@ -179,6 +202,8 @@ class PokerEngine:
         if not self.can_start_hand():
             raise ValueError("An idle table and at least two connected players with chips are required to start a hand")
         self.hand_number += 1
+        self.match_started = True
+        self._dead_bets.clear()
         self.phase, self.community_cards, self.pot = "PREFLOP", [], 0
         self.current_bet, self.minimum_raise, self.round_acted, self.acted_at = 0, self.big_blind, set(), {}
         self.deck = self._build_deck()
@@ -220,6 +245,8 @@ class PokerEngine:
         self.current_bet, self.minimum_raise = 0, self.big_blind
         for player in self.players.values():
             player.bet = 0
+        for wager in self._dead_bets:
+            wager[0] = 0
 
     def _burn_and_deal(self, count: int) -> None:
         self.deck.pop()
@@ -264,16 +291,21 @@ class PokerEngine:
 
     def _return_uncalled_bet(self) -> None:
         """Return the part of a wager no other player matched, including folds."""
-        ordered = sorted(self.players.values(), key=lambda p: p.bet, reverse=True)
+        ordered = sorted([(p.bet, p) for p in self.players.values()] + [(w[0], w) for w in self._dead_bets], key=lambda item: item[0], reverse=True)
         if len(ordered) < 2:
             return
-        player = ordered[0]
-        excess = player.bet - ordered[1].bet
+        wager, player = ordered[0]
+        excess = wager - ordered[1][0]
         if excess:
-            player.bet -= excess
-            player.hand_contribution -= excess
-            player.stack += excess
-            player.all_in = False
+            if isinstance(player, Player):
+                player.bet -= excess
+                player.hand_contribution -= excess
+                player.stack += excess
+                player.all_in = False
+            else:
+                # Uncalled chips leave the table with the removed player.
+                player[0] -= excess
+                player[1] -= excess
             self.pot -= excess
 
     def place_action(self, player_id: str, action: str, amount: int = 0) -> dict:
@@ -342,10 +374,15 @@ class PokerEngine:
         scores = {pid: self.evaluate_best_hand(self.players[pid].hole_cards + self.community_cards) for pid in contenders}
         payouts: dict[str, int] = {}
         previous = 0
-        for level in sorted({p.hand_contribution for p in self.players.values() if p.hand_contribution}):
-            contributors = [pid for pid, p in self.players.items() if p.hand_contribution >= level]
-            layer = (level - previous) * len(contributors)
+        contributions = [p.hand_contribution for p in self.players.values()] + [w[1] for w in self._dead_bets]
+        for level in sorted({amount for amount in contributions if amount}):
+            layer = (level - previous) * sum(amount >= level for amount in contributions)
             eligible = [pid for pid in contenders if self.players[pid].hand_contribution >= level]
+            if not eligible:
+                # A side pot whose eligible seats all forfeited goes to the
+                # remaining contenders who matched the most chips.
+                highest = max(self.players[pid].hand_contribution for pid in contenders)
+                eligible = [pid for pid in contenders if self.players[pid].hand_contribution == highest]
             if eligible:
                 best = max(scores[pid] for pid in eligible)
                 winners = [pid for pid in eligible if scores[pid] == best]
@@ -370,7 +407,7 @@ class PokerEngine:
         self.pending_payout = None
 
     def _pay_out(self, payouts: dict[str, int]) -> None:
-        """Settle each dealt player's net result once, including disconnected folds."""
+        """Settle remaining dealt players once and discard anonymous wagers."""
         if self._settled_hand_number == self.hand_number:
             return
         for pid, player in self.players.items():
@@ -381,8 +418,7 @@ class PokerEngine:
                 player.hands_played += 1
         self._settled_hand_number = self.hand_number
         self.hands_completed += 1
-        # Count disconnected bankrolls too: a disconnection alone should not
-        # end a match that can continue when those players reconnect.
+        self._dead_bets.clear()
         self._bankroll_finished = sum(p.stack > 0 for p in self.players.values()) < 2
         self.pot, self.current_turn, self.phase = 0, None, "WAITING"
 
